@@ -8,8 +8,9 @@ config = Config()
 
 
 def create_app():
-    app = Flask(__name__, static_folder="templates")
+    app = Flask(__name__, static_folder=None)
     app.config.from_object(config)
+    app.json.ensure_ascii = False
     with app.app_context():
         register_blueprints(app)
 
