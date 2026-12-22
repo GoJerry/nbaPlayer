@@ -11,7 +11,6 @@ __all__ = ["Config"]
 
 class Config(object):
     PROJECT_DIR = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
-    JSON_AS_ASCII = False
 
     # 仅在显式设置 NBA_DEBUG=1 时开启，避免以调试模式对外提供服务
     DEBUG = os.environ.get("NBA_DEBUG", "0") == "1"

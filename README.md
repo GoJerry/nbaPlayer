@@ -12,9 +12,11 @@
 
 ## 快速开始
 
+推荐使用 Python 3.12 并在虚拟环境中运行。
+
 ```bash
 pip install -r requirements.txt
-python run.py            # 默认监听 0.0.0.0:5800，可用 HOST/PORT 覆盖
+python run.py            # 默认监听 127.0.0.1:5800，可用 HOST/PORT 覆盖
 ```
 
 本地调试可设置 `NBA_DEBUG=1`（默认关闭 DEBUG）。
@@ -29,11 +31,13 @@ python run.py            # 默认监听 0.0.0.0:5800，可用 HOST/PORT 覆盖
 | `GET /retire/player?retire=乔丹&game=1` | 退役球星生涯曲线页 |  |
 | `GET /api/teams` | 全部支持的球队（JSON） | 30 支 |
 | `GET /api/players/retired` | 全部支持的退役球星（JSON） | 14 位 |
-| `GET /lineChart?result=<JSON>` | pyecharts 曲线配置（由球员页前端调用） | `result` 必须是合法 JSON |
+| `GET /lineChart?result=<JSON>` | pyecharts 曲线配置（兼容旧客户端） | `result` 必须是合法 JSON |
 
 参数：`game` 0 = 常规赛、1 = 季后赛（其他值会返回 400）；`color` 可选，如 `color=%23f5f5f5`。
 
-JSON 接口统一返回 `{"code", "data", "message"}`，HTTP 状态码与 `code` 一致。
+`/lineChart` 成功时返回 application/json 格式的 ECharts 配置根对象。result 最多 65536 个字符，data_list 最多 100 个赛季对象。球员页由服务端直接嵌入图表配置，不再回传整个赛季表。
+
+其他 JSON 响应包含 `code`、`data`、`message`。参数错误返回 HTTP 400，上游请求或格式异常返回 502。旧客户端应按 HTTP 状态处理错误。生涯概要对有记录的赛季等权平均，缺失不计入平均值，零值保留。
 
 以湖人詹姆斯为例：先打开 `http://127.0.0.1:5800/nba/team?name=湖人` 拿到球员 slug，
 再访问 `http://127.0.0.1:5800/nba/player?player=lebronjames-650.html&game=0` 查看曲线。
@@ -52,3 +56,8 @@ JSON 接口统一返回 `{"code", "data", "message"}`，HTTP 状态码与 `code`
 ```
 
 数据来源：现役球员来自虎扑 NBA，退役球星来自 stat-nba；上游页面结构变化时抓取可能失效。
+
+
+## 离线回归测试
+
+在项目根目录执行 `python -m pip check` 和 `python -m unittest discover -s tests -v`。测试使用模拟的外部数据，不需要访问篮球数据服务。开发服务器仅供本地调试。

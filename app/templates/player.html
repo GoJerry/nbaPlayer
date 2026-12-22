@@ -3,7 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <title>{{result_json.name + result_json.game +"生涯数据"}}</title>
-    <script src="https://cdn.bootcss.com/jquery/3.0.0/jquery.min.js"></script>
     <script type="text/javascript" src="https://assets.pyecharts.org/assets/echarts.min.js"></script>
     <style>
         body { font-family: sans-serif; margin: 24px; }
@@ -19,28 +18,15 @@
 {% if result_json.summary %}
 <div class="summary">
     共 <b>{{ result_json.summary.seasons }}</b> 个赛季
-    {% if result_json.summary.points_avg %} · 生涯赛季场均得分 <b>{{ result_json.summary.points_avg }}</b>{% endif %}
-    {% if result_json.summary.rebounds_avg %} · 篮板 <b>{{ result_json.summary.rebounds_avg }}</b>{% endif %}
-    {% if result_json.summary.assists_avg %} · 助攻 <b>{{ result_json.summary.assists_avg }}</b>{% endif %}
-    {% if result_json.summary.points_peak %} · 得分巅峰：{{ result_json.summary.points_peak_season }} 赛季场均 <b>{{ result_json.summary.points_peak }}</b>{% endif %}
+    {% if result_json.summary.points_avg is number %} · 生涯赛季场均得分 <b>{{ result_json.summary.points_avg }}</b>{% endif %}
+    {% if result_json.summary.rebounds_avg is number %} · 篮板 <b>{{ result_json.summary.rebounds_avg }}</b>{% endif %}
+    {% if result_json.summary.assists_avg is number %} · 助攻 <b>{{ result_json.summary.assists_avg }}</b>{% endif %}
+    {% if result_json.summary.points_peak is number %} · 得分巅峰：{{ result_json.summary.points_peak_season }} 赛季场均 <b>{{ result_json.summary.points_peak }}</b>{% endif %}
 </div>
 {% endif %}
 <script>
-    $(
-        function () {
-            var result_json = '{{ result_json|tojson }}';
-            var chart = echarts.init(document.getElementById('bar'), 'gray', {renderer: 'canvas'});
-            $.ajax({
-                type: "GET",
-                url: "/lineChart",
-                dataType: 'json',
-                data: {result: result_json},
-                success: function (result) {
-                    chart.setOption(result);
-                }
-            });
-        }
-    )
+    echarts.init(document.getElementById('bar'), null, {renderer: 'canvas'})
+        .setOption({{ chart_options|tojson }});
 </script>
 {% set rows = result_json.data_list %}
 {% if rows %}
@@ -50,7 +36,7 @@
     </thead>
     <tbody>
     {% for row in rows %}
-    <tr>{% for k in rows[0].keys() %}<td>{{ row.get(k, "") }}</td>{% endfor %}</tr>
+    <tr>{% for k in rows[0].keys() %}<td>{{ row[k] if row.get(k) is not none else "—" }}</td>{% endfor %}</tr>
     {% endfor %}
     </tbody>
 </table>
