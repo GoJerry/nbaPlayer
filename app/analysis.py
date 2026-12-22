@@ -8,6 +8,7 @@ __author__ = 'Jerry'
 
 import json
 import math
+import re
 import statistics
 
 from pyecharts import options as opts
@@ -31,53 +32,77 @@ def _average(data_list, metric):
     return round(sum(values) / len(values), 1) if values else None
 
 
-def _slope(values):
-    """最小二乘斜率：平均每个赛季该指标变化多少。"""
-    n = len(values)
-    if n < 2:
-        return 0.0
-    mean_x = (n - 1) / 2
-    mean_y = sum(values) / n
-    numerator = sum((i - mean_x) * (v - mean_y) for i, v in enumerate(values))
-    denominator = sum((i - mean_x) ** 2 for i in range(n))
+def _timeline(data_list, metric):
+    """保留缺值行，四位赛季年份之间缺少的整季也留空。"""
+    result = []
+    previous = None
+    for row in data_list:
+        season = row.get("赛季", "")
+        match = re.match(r"^((?:19|20)\d{2})", str(season))
+        year = int(match[1]) if match else None
+        if year is not None and previous is not None:
+            result.extend((str(y), None) for y in range(previous + 1, year))
+        result.append((season, _to_number(row.get(metric))))
+        previous = year
+    return result
+
+
+def _slope(samples):
+    """按实际赛季位置估计最小二乘斜率，缺失年份不压缩时间轴。"""
+    mean_x = statistics.mean(i for i, v in samples)
+    mean_y = statistics.mean(v for i, v in samples)
+    numerator = sum((i - mean_x) * (v - mean_y) for i, v in samples)
+    denominator = sum((i - mean_x) ** 2 for i, v in samples)
     return numerator / denominator if denominator else 0.0
+
+
+def _best_window(timeline):
+    # 优先连续三季，其次连续两季。单独一季无法构成连续窗口。
+    for size in (3, 2):
+        candidates = []
+        for i in range(len(timeline) - size + 1):
+            block = timeline[i:i + size]
+            if all(v is not None for _, v in block):
+                candidates.append((sum(v for _, v in block) / size, block))
+        if candidates:
+            average, best = max(candidates, key=lambda item: item[0])
+            return {"seasons": f"{best[0][0]} ~ {best[-1][0]}",
+                    "points_avg": round(average, 1), "size": size}
+    return None
 
 
 def analyze_career(data_list, metric="得分"):
     """单人深度分析。返回字典，数据不足的字段自动省略。
 
     - trend / points_slope：得分趋势标签与每季斜率（>=0.3 上升，<=-0.3 下滑）
-    - prime_window：连续 3 个赛季（不足 3 季取全部）场均得分最高的窗口
+    - prime_window：连续 3 个赛季（没有连续 3 季时取连续 2 季）场均得分最高的窗口
     - biggest_jump / biggest_drop：得分单季最大涨幅与跌幅（含起止赛季）
     - stability / points_std / points_cv：得分变异系数与稳定性标签
     - career_highs：五项指标各自的单季最高值及所在赛季
     """
     analysis = {}
-    pairs = _series(data_list, metric)
-    values = [v for _, v in pairs]
+    timeline = _timeline(data_list, metric)
+    samples = [(i, v) for i, (_, v) in enumerate(timeline) if v is not None]
+    values = [v for _, v in samples]
 
     if len(values) >= 2:
-        slope = _slope(values)
+        slope = _slope(samples)
         analysis["points_slope"] = round(slope, 2)
         analysis["trend"] = "上升" if slope >= 0.3 else "下滑" if slope <= -0.3 else "平稳"
 
-        window = min(3, len(values))
-        best_start = max(range(len(values) - window + 1),
-                         key=lambda i: sum(values[i:i + window]))
-        analysis["prime_window"] = {
-            "seasons": f"{pairs[best_start][0]} ~ {pairs[best_start + window - 1][0]}",
-            "points_avg": round(sum(values[best_start:best_start + window]) / window, 1),
-            "size": window,
-        }
+        window = _best_window(timeline)
+        if window:
+            analysis["prime_window"] = window
 
-        diffs = [(pairs[i + 1][1] - pairs[i][1], pairs[i][0], pairs[i + 1][0])
-                 for i in range(len(values) - 1)]
-        jump = max(diffs)
-        drop = min(diffs)
-        analysis["biggest_jump"] = {"from_season": jump[1], "to_season": jump[2],
-                                    "delta": round(jump[0], 1)}
-        analysis["biggest_drop"] = {"from_season": drop[1], "to_season": drop[2],
-                                    "delta": round(drop[0], 1)}
+        for (start, a), (end, b) in zip(timeline, timeline[1:]):
+            if a is None or b is None:
+                continue
+            delta = round(b - a, 1)
+            if delta == 0:
+                continue
+            key = "biggest_jump" if delta > 0 else "biggest_drop"
+            if key not in analysis or abs(delta) > abs(analysis[key]["delta"]):
+                analysis[key] = {"from_season": start, "to_season": end, "delta": delta}
 
     if len(values) >= 3:
         mean = sum(values) / len(values)
@@ -122,30 +147,38 @@ def compare_careers(name_a, data_a, name_b, data_b):
 
 
 def build_compare_charts(name_a, data_a, name_b, data_b):
-    """生成对比图的 pyecharts 配置（JSON 字符串），供对比页直接渲染。
+    """生成对比图的 pyecharts 配置字典（数据不足时为 None），供对比页直接渲染。
 
     折线图按「生涯第 N 年」对齐两人得分（生涯长度不同时短的留空），
     避免直接按赛季年份比对年龄差异；雷达图为五项指标生涯场均。
     """
-    points_a = [v for _, v in _series(data_a, "得分")]
-    points_b = [v for _, v in _series(data_b, "得分")]
+    if not data_a or not data_b:
+        return None, None
+    points_a = [v for _, v in _timeline(data_a, "得分")]
+    points_b = [v for _, v in _timeline(data_b, "得分")]
     years = max(len(points_a), len(points_b))
-    pad = lambda seq: seq + [None] * (years - len(seq))
+
+    def pad(seq):
+        return seq + [None] * (years - len(seq))
+
     line = (
         Line(init_opts=opts.InitOpts(width="1000px", height="500px"))
         .add_xaxis([f"第{i + 1}年" for i in range(years)])
         .add_yaxis(name_a, pad(points_a), is_smooth=True)
         .add_yaxis(name_b, pad(points_b), is_smooth=True)
         .set_global_opts(
-            title_opts=opts.TitleOpts(title=f"{name_a} vs {name_b}", subtitle="逐年场均得分（按生涯年份对齐）"),
+            title_opts=opts.TitleOpts(title=f"{name_a} vs {name_b}", subtitle="逐年场均得分（从各自首个参赛季起，缺季留空）"),
             tooltip_opts=opts.TooltipOpts(trigger="axis"),
             legend_opts=opts.LegendOpts(pos_top="8%"),
             datazoom_opts=[opts.DataZoomOpts()],
         )
     )
 
-    avg_a = [_average(data_a, m) or 0 for m in METRICS]
-    avg_b = [_average(data_b, m) or 0 for m in METRICS]
+    avg_a = [_average(data_a, m) for m in METRICS]
+    avg_b = [_average(data_b, m) for m in METRICS]
+    # 一整项统计缺失时不绘制虚假的零值。
+    if None in avg_a or None in avg_b:
+        return json.loads(line.dump_options()), None
     schema = [opts.RadarIndicatorItem(name=m, max_=max(1, math.ceil(max(a, b) * 1.3)))
               for m, a, b in zip(METRICS, avg_a, avg_b)]
     radar = (
@@ -153,7 +186,7 @@ def build_compare_charts(name_a, data_a, name_b, data_b):
         .add_schema(schema=schema)
         .add(name_a, [avg_a], label_opts=opts.LabelOpts(is_show=False))
         .add(name_b, [avg_b], label_opts=opts.LabelOpts(is_show=False))
-        .set_global_opts(title_opts=opts.TitleOpts(title="生涯场均五维对比"),
+        .set_global_opts(title_opts=opts.TitleOpts(title="赛季等权场均对比"),
                          legend_opts=opts.LegendOpts(pos_bottom="0%"))
     )
     return json.loads(line.dump_options()), json.loads(radar.dump_options())

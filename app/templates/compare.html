@@ -16,25 +16,33 @@
 </head>
 <body>
 <h2>{{ comparison.player1 }} vs {{ comparison.player2 }}（{{ game }}）</h2>
+{% if line_options %}
 <div id="line" style="width:1000px; height:500px;"></div>
+{% else %}
+<p>至少一名球员暂无该类比赛数据，无法对比曲线。</p>
+{% endif %}
+{% if radar_options %}
 <div id="radar" style="width:700px; height:500px;"></div>
+{% else %}
+<p>五项指标数据不完整，雷达图暂不显示。缺失值在表格中以短横线表示。</p>
+{% endif %}
 
 <div class="summary">
     {{ comparison.player1 }}：共 <b>{{ comparison.summary1.seasons }}</b> 个赛季
-    {% if comparison.summary1.points_peak %} · 得分巅峰 {{ comparison.summary1.points_peak_season }} 场均 <b>{{ comparison.summary1.points_peak }}</b>{% endif %}
+    {% if comparison.summary1.points_peak is number %} · 得分巅峰 {{ comparison.summary1.points_peak_season }} 场均 <b>{{ comparison.summary1.points_peak }}</b>{% endif %}
     {% if analysis1.trend %} · 得分趋势 <b>{{ analysis1.trend }}</b>{% endif %}
     {% if analysis1.prime_window %} · 巅峰窗口 {{ analysis1.prime_window.seasons }} 场均 <b>{{ analysis1.prime_window.points_avg }}</b>{% endif %}
 </div>
 <div class="summary">
     {{ comparison.player2 }}：共 <b>{{ comparison.summary2.seasons }}</b> 个赛季
-    {% if comparison.summary2.points_peak %} · 得分巅峰 {{ comparison.summary2.points_peak_season }} 场均 <b>{{ comparison.summary2.points_peak }}</b>{% endif %}
+    {% if comparison.summary2.points_peak is number %} · 得分巅峰 {{ comparison.summary2.points_peak_season }} 场均 <b>{{ comparison.summary2.points_peak }}</b>{% endif %}
     {% if analysis2.trend %} · 得分趋势 <b>{{ analysis2.trend }}</b>{% endif %}
     {% if analysis2.prime_window %} · 巅峰窗口 {{ analysis2.prime_window.seasons }} 场均 <b>{{ analysis2.prime_window.points_avg }}</b>{% endif %}
 </div>
 
 <table>
     <thead>
-    <tr><th>指标（生涯赛季场均）</th><th>{{ comparison.player1 }}</th><th>{{ comparison.player2 }}</th><th>差值</th><th>领先</th></tr>
+    <tr><th>指标（各赛季等权场均）</th><th>{{ comparison.player1 }}</th><th>{{ comparison.player2 }}</th><th>差值</th><th>领先</th></tr>
     </thead>
     <tbody>
     {% for row in comparison.metrics %}
@@ -50,10 +58,14 @@
 </table>
 
 <script>
+    {% if line_options %}
     echarts.init(document.getElementById('line'), 'gray', {renderer: 'canvas'})
         .setOption({{ line_options|tojson }});
+    {% endif %}
+    {% if radar_options %}
     echarts.init(document.getElementById('radar'), 'gray', {renderer: 'canvas'})
         .setOption({{ radar_options|tojson }});
+    {% endif %}
 </script>
 </body>
 </html>

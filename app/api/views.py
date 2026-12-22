@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""HTTP 接口层。
-
-约定：JSON 接口统一返回 {"code", "data", "message"}，且 HTTP 状态码
-与 body 里的 code 保持一致（参数错误/处理失败为 400）。
-"""
+"""参数错误返回 400，姓名歧义返回 409，上游故障返回 502，图表成功时直接返回 ECharts 配置。"""
 import json
 
 from flask import jsonify, render_template, request
@@ -11,32 +7,42 @@ from flask.views import MethodView
 from werkzeug.datastructures import ImmutableMultiDict
 
 from app.analysis import analyze_career, build_compare_charts, compare_careers
-from app.data.provider import DataSourceError, PlayerNotFoundError, get_career_by_name
+from app.data.provider import get_career_by_name, get_comparison_players
 from app.forms import (CompareForm, GetPlayerForm, GetTeamForm,
                        RetirePlayerForm, StatsPlayerForm)
 from app.spider.mapping import all_retired_players, all_teams
-from app.spider.nba import Nba
+from app.spider.nba import METRICS, Nba
 
 
 def _error(message="参数错误", data=None):
     return jsonify(code=400, data=data or {}, message=message), 400
 
 
-def _upstream_error(message):
-    """上游数据源不可用（网络被封/超时等），与参数错误区分开。"""
-    return jsonify(code=502, data={}, message=message), 502
+def _with_analysis(data):
+    data["analysis"] = analyze_career(data["data_list"])
+    return data
 
 
-def _fetch_stats_player(name, game, color=""):
-    """查官方数据源并附带分析。返回 (result, error_response)，二者取一。"""
-    try:
-        result = get_career_by_name(name, game, color)
-    except PlayerNotFoundError as exc:
-        return None, _error(message=str(exc))
-    except DataSourceError as exc:
-        return None, _upstream_error(str(exc))
-    result["analysis"] = analyze_career(result["data_list"])
-    return result, None
+def _comparison(args):
+    first, second = get_comparison_players(args["player1"], args["player2"], args["game"])
+    # 同名球员按 ID 标注，避免雷达图图例和表格领先者混淆。
+    if first["name"] == second["name"] and first["player_id"] != second["player_id"]:
+        for player in (first, second):
+            player["name"] += f" (#{player['player_id']})"
+    comparison = compare_careers(first["name"], first["data_list"],
+                                 second["name"], second["data_list"])
+    return _with_analysis(first), _with_analysis(second), comparison
+
+
+def _chart_options(data):
+    line = Nba.line_base(data["data_list"], data.get("name", ""),
+                         data.get("game", ""), data.get("color", ""))
+    return json.loads(line.dump_options())
+
+
+def _player_page(data):
+    options = _chart_options(data) if data["data_list"] else None
+    return render_template("player.html", result_json=_with_analysis(data), chart_options=options)
 
 
 class GetTeam(MethodView):
@@ -68,8 +74,7 @@ class Player(MethodView):
         data = spider.spider(**kwargs)
         if data.get("error"):
             return _error(message="失败", data=data)
-        data["analysis"] = analyze_career(data["data_list"])
-        return render_template("player.html", result_json=data)
+        return _player_page(data)
 
 
 class RetirePlayer(MethodView):
@@ -85,31 +90,41 @@ class RetirePlayer(MethodView):
         data = spider.history_player(**kwargs)
         if data.get("error"):
             return _error(message="失败", data=data)
-        data["analysis"] = analyze_career(data["data_list"])
-        return render_template("player.html", result_json=data)
+        return _player_page(data)
+
+
+def _reject_constant(value):
+    raise ValueError("非法 JSON 常量")
 
 
 class Line(MethodView):
-    """GET /lineChart?result=<JSON> -> pyecharts 曲线配置。
-
-    result 由 player.html 把 result_json 原样回传。历史上这里用 eval()
-    解析，等于对任意访客开放远程代码执行；现改为 json.loads，
-    解析失败或结构不对直接 400。
-    """
+    """兼容旧客户端。新球员页由服务端内嵌配置，避免超长查询字符串。"""
 
     @staticmethod
     def get():
         raw = request.args.get("result", "")
+        if len(raw) > 65536:
+            return _error("图表数据过长")
         try:
-            result = json.loads(raw)
-        except (TypeError, ValueError):
-            return _error(message="result 不是合法的 JSON")
+            result = json.loads(raw, parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            return _error("result 不是合法的 JSON")
         if not isinstance(result, dict) or not isinstance(result.get("data_list"), list):
-            return _error(message="result 缺少 data_list")
-        spider = Nba()
-        line = spider.line_base(result["data_list"], result.get("name", ""),
-                                result.get("game", ""), result.get("color", ""))
-        return line.dump_options()
+            return _error("result 缺少 data_list")
+        rows = result["data_list"]
+        if len(rows) > 100 or any(not isinstance(row, dict) for row in rows):
+            return _error("data_list 最多包含 100 个赛季对象")
+        if any(not isinstance(result.get(key, ""), str) for key in ("name", "game", "color")):
+            return _error("球员、比赛类型和颜色必须为字符串")
+        for row in rows:
+            if not isinstance(row.get("赛季", ""), (str, int)):
+                return _error("赛季格式不正确")
+            if any(isinstance(row.get(key), (list, dict, bool)) for key in METRICS):
+                return _error("统计值必须为数字、字符串或空值")
+        try:
+            return jsonify(_chart_options(result))
+        except (TypeError, ValueError, OverflowError):
+            return _error("图表数据格式不正确")
 
 
 class Teams(MethodView):
@@ -131,7 +146,7 @@ class RetiredPlayers(MethodView):
 class StatsPlayer(MethodView):
     """GET /nba/player2?name=LeBron James&game=0 -> 官方数据源生涯曲线页。
 
-    与 /nba/player 的区别：按英文全名查询，数据来自 stats.nba.com
+    按英文全名或 ID 查询，数据来自 stats.nba.com
     （经 nba_api），覆盖现役与历史球员，不依赖虎扑页面结构。
     """
 
@@ -141,11 +156,8 @@ class StatsPlayer(MethodView):
         form = StatsPlayerForm(ImmutableMultiDict(kwargs))
         if not form.validate():
             return _error()
-        result, error = _fetch_stats_player(kwargs["name"], kwargs["game"],
-                                            kwargs.get("color", ""))
-        if error:
-            return error
-        return render_template("player.html", result_json=result)
+        result = get_career_by_name(kwargs["name"], kwargs["game"], kwargs.get("color", ""))
+        return _player_page(result)
 
 
 class PlayerAnalysis(MethodView):
@@ -157,10 +169,9 @@ class PlayerAnalysis(MethodView):
         form = StatsPlayerForm(ImmutableMultiDict(kwargs))
         if not form.validate():
             return _error()
-        result, error = _fetch_stats_player(kwargs["name"], kwargs["game"])
-        if error:
-            return error
-        return jsonify(code=200, data=result, message="成功")
+        result = _with_analysis(get_career_by_name(kwargs["name"], kwargs["game"]))
+        message = "成功" if result["data_list"] else "该球员暂无此类比赛数据"
+        return jsonify(code=200, data=result, message=message)
 
 
 class CompareApi(MethodView):
@@ -172,14 +183,9 @@ class CompareApi(MethodView):
         form = CompareForm(ImmutableMultiDict(kwargs))
         if not form.validate():
             return _error()
-        first, error = _fetch_stats_player(kwargs["player1"], kwargs["game"])
-        if error:
-            return error
-        second, error = _fetch_stats_player(kwargs["player2"], kwargs["game"])
-        if error:
-            return error
-        data = compare_careers(first["name"], first["data_list"],
-                               second["name"], second["data_list"])
+        first, second, data = _comparison(kwargs)
+        data["player1_id"] = first["player_id"]
+        data["player2_id"] = second["player_id"]
         data["game"] = first["game"]
         data["source"] = "nba_api"
         data["analysis1"] = first["analysis"]
@@ -196,14 +202,7 @@ class ComparePage(MethodView):
         form = CompareForm(ImmutableMultiDict(kwargs))
         if not form.validate():
             return _error()
-        first, error = _fetch_stats_player(kwargs["player1"], kwargs["game"])
-        if error:
-            return error
-        second, error = _fetch_stats_player(kwargs["player2"], kwargs["game"])
-        if error:
-            return error
-        comparison = compare_careers(first["name"], first["data_list"],
-                                     second["name"], second["data_list"])
+        first, second, comparison = _comparison(kwargs)
         line_options, radar_options = build_compare_charts(
             first["name"], first["data_list"], second["name"], second["data_list"])
         return render_template("compare.html", comparison=comparison,

@@ -4,4 +4,5 @@ WTForms>=3.1
 requests>=2.31
 Scrapy>=2.11
 pyecharts>=2.0
-nba-api>=1.4
+nba-api>=1.12,<2
+pandas>=2.2.2,<4
