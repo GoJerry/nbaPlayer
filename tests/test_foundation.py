@@ -49,6 +49,7 @@ class Foundation(LocalCase):
                 r = self.client.get(path, query_string={**player, "game": "0"})
                 self.assertEqual(r.status_code, 200)
                 self.assertIn("2020-21", r.text)
+                self.assertIn("得分趋势", r.text)
                 self.assertIn(".setOption(", r.text)
                 self.assertNotIn("/lineChart", r.text)
 
